@@ -27,13 +27,17 @@ uint8_t msx_sink[8192];
 static slot_t *s_page[4];           /* the slot in each page */
 static int s_page3_primary;
 
+/* The text to type: msx_type() adds at in, the emulation types from out
+ * (counts that run on)
+ */
+#define TYPE_MAX    1024        /* power of two */
 static struct {
-    char text[1024];
-    int pos, len;
+    char text[TYPE_MAX];
+    uint32_t in, out;
     int phase;                      /* frames left of the key down / up */
     int key;
     bool shift;
-} s_type;
+} s_type = { .key = -1 };
 
 void *msx_alloc(uint32_t bytes)
 {
@@ -338,16 +342,17 @@ int msx_ascii_key(char c, bool *shift)
 
 void msx_type(const char *text)
 {
-    snprintf(s_type.text, sizeof(s_type.text), "%s", text);
-    s_type.len = strlen(s_type.text);
-    s_type.pos = 0;
-    s_type.phase = 0;
-    s_type.key = -1;
+    uint32_t in = s_type.in;
+    for (; *text && in - __atomic_load_n(&s_type.out, __ATOMIC_ACQUIRE) < TYPE_MAX; text++) {
+        s_type.text[in++ % TYPE_MAX] = *text;
+    }
+    __atomic_store_n(&s_type.in, in, __ATOMIC_RELEASE);
 }
 
 bool msx_typing(void)
 {
-    return s_type.pos < s_type.len || s_type.key >= 0;
+    return __atomic_load_n(&s_type.in, __ATOMIC_ACQUIRE) != __atomic_load_n(&s_type.out, __ATOMIC_ACQUIRE)
+        || s_type.key >= 0;
 }
 
 /* Each key held for 2 frames, then 2 frames up: the BIOS scans the keyboard
@@ -369,9 +374,10 @@ static void type_frame(void)
             return;
         }
     }
-    while (s_type.pos < s_type.len) {
+    while (s_type.out != __atomic_load_n(&s_type.in, __ATOMIC_ACQUIRE)) {
         bool shift;
-        int k = msx_ascii_key(s_type.text[s_type.pos++], &shift);
+        int k = msx_ascii_key(s_type.text[s_type.out % TYPE_MAX], &shift);
+        __atomic_store_n(&s_type.out, s_type.out + 1, __ATOMIC_RELEASE);
         if (k < 0) {
             continue;
         }
@@ -408,8 +414,9 @@ static void power_on(void)
     cart_reset();
     rtc_reset();
     z80_reset();
-    s_type.pos = s_type.len = 0;
+    s_type.out = __atomic_load_n(&s_type.in, __ATOMIC_ACQUIRE);
     s_type.key = -1;
+    s_type.phase = 0;
 }
 
 /* ---- The debugger (emudbg.h) ---- */

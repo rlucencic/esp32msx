@@ -66,7 +66,8 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
 Console commands: the shared ones (`s` `L` `r` `F` `t` `i` `p`) and the
 MSX's (`main/main.c`): `k <n>` tap a key (row x 8 + column: 63 RETURN, 64
 SPACE), `K <n> 0|1` (48 SHIFT, 49 CTRL, 60 STOP), `T <text>` type (`\n`
-RETURN; a key down 2 frames, up 2), `j <port> <bits>` joystick (1 up 2 down
+RETURN; a key down 2 frames, up 2; after what's still being typed),
+`j <port> <bits>` joystick (1 up 2 down
 4 left 8 right 16 A 32 B), `R <model> [hz] [KB]` restart as 0 MSX1, 1 MSX2,
 at 50 or 60 Hz, with the MSX2's mapper in KB (128 to 2048, the Tab5 4096). Touches: Start `t 850 532` (MaTouch), `t 1065 637` (Tab5).
 

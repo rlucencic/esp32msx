@@ -71,8 +71,11 @@ enum {
 void msx_key(int key, bool down);
 /* The matrix key and whether it needs SHIFT for an ASCII character; -1 if none */
 int msx_ascii_key(char c, bool *shift);
-/* Type text: one key every few frames ('\n' is RETURN); replaces any text not typed yet */
+/* Type text: one key every few frames ('\n' is RETURN), after what's still
+ * being typed (1024 characters waiting at most: the rest left out)
+ */
 void msx_type(const char *text);
+/* Whether a key of typed text is still to come or still down */
 bool msx_typing(void);
 
 /* Joystick port 1 or 2: bits 0 up, 1 down, 2 left, 3 right, 4 trigger A, 5 trigger B */
