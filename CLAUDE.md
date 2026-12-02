@@ -147,6 +147,11 @@ at 50 or 60 Hz, with the MSX2's mapper in KB (128 to 2048, the Tab5 4096). Touch
 ## Performance (measured 2026-10-18)
 
 - MaTouch: 100%, core 1 ~32%. Tab5: 100%, core 1 ~22%.
+- MaTouch, 2026-12-02, the speaker on: with the 32 KB instruction cache
+  internal RAM was 8.5 KB free and 40 bytes at the least during an 8 MB
+  upload; with 16 KB (`sdkconfig.defaults` since): 24.1 KB free, 14.0 KB
+  the least, the upload back identical. At MSX BASIC 100%, core 1 36.6%
+  against 36.5% with 32 KB. Its disk loads not measured with 16 KB.
 
 ## Lessons
 

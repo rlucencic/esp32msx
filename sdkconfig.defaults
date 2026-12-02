@@ -22,9 +22,12 @@ CONFIG_SPIRAM_USE_MALLOC=y
 # Code runs from PSRAM. Read-only data stays in flash
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
-# The Z80 and the VDP: their code wants more than 16 KB of
-# instruction cache (on the Commodore: 74% with 16 KB, 93% with 32 KB)
-CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+# 16 KB of instruction cache (2026-12-02, the user's call): with the
+# speaker on, the 32 KB one left 7.9 KB of internal RAM free (C64; MSX 8.5)
+# and 68 bytes (40) at the least during an upload; 24 KB free with 16 KB.
+# At MSX BASIC no cost seen (core 1 36.6% against 36.5%); on the C64 a
+# load from the 1541 ran at 64-66% with 16 KB, 92-94% with 32 KB
+CONFIG_ESP32S3_INSTRUCTION_CACHE_16KB=y
 
 # FreeRTOS
 CONFIG_FREERTOS_HZ=1000
