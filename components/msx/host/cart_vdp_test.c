@@ -4,6 +4,7 @@
  * overflow (S#0 bit 6).
  */
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include "msx_internal.h"
@@ -48,10 +49,11 @@ static void slot1_write(uint16_t a, uint8_t v)
     }
 }
 
-static void write_megarom_file(const char *path, int banks, bool konami_scc)
+static bool load_megarom(char *path, int banks, bool konami_scc)
 {
     size_t sz = (size_t)banks * 8192u;
     uint8_t *buf = calloc(1, sz);
+    if (!buf) return false;
     buf[0] = 'A';
     buf[1] = 'B';
     /* Seed fMSX mapper-detection heuristic with LD (addr),A opcodes (0x32 lo hi) */
@@ -67,10 +69,16 @@ static void write_megarom_file(const char *path, int banks, bool konami_scc)
     for (int b = 0; b < banks; b++) {
         buf[b * 8192 + 0x100] = (uint8_t)(0xA0 + b);
     }
-    FILE *f = fopen(path, "wb");
-    fwrite(buf, 1, sz, f);
-    fclose(f);
+    int fd = mkstemp(path);
+    bool ok = false;
+    if (fd >= 0) {
+        bool written = write(fd, buf, sz) == (ssize_t)sz;
+        close(fd);
+        ok = written && msx_cart_insert(path);
+        unlink(path);
+    }
     free(buf);
+    return ok;
 }
 
 static void vdp_set_reg(uint8_t r, uint8_t v)
@@ -82,12 +90,11 @@ static void vdp_set_reg(uint8_t r, uint8_t v)
 static void test_megaroms(void)
 {
     memset(msx_unmapped, 0xFF, sizeof(msx_unmapped));
-    const char *p_a8 = "/tmp/msx_test_ascii8.rom";
-    const char *p_scc = "/tmp/msx_test_scc.rom";
+    char p_a8[] = "/tmp/msx-ascii8-XXXXXX";
+    char p_scc[] = "/tmp/msx-scc-XXXXXX";
 
     /* 1. ASCII 8 (128 KB = 16 x 8 KB banks) */
-    write_megarom_file(p_a8, 16, false);
-    check(msx_cart_insert(p_a8), "ASCII 8 MegaROM inserts");
+    check(load_megarom(p_a8, 16, false), "ASCII 8 MegaROM inserts");
     cart_setup(&slots[1][0]);
     cart_reset();
     check(strcmp(msx_cart_type(), "ASCII 8") == 0, "ASCII 8 mapper auto-detected");
@@ -101,8 +108,7 @@ static void test_megaroms(void)
     msx_cart_eject();
 
     /* 2. Konami SCC (128 KB = 16 x 8 KB banks) */
-    write_megarom_file(p_scc, 16, true);
-    check(msx_cart_insert(p_scc), "Konami SCC MegaROM inserts");
+    check(load_megarom(p_scc, 16, true), "Konami SCC MegaROM inserts");
     cart_setup(&slots[1][0]);
     cart_reset();
     check(strcmp(msx_cart_type(), "Konami SCC") == 0, "Konami SCC mapper auto-detected");
@@ -122,9 +128,6 @@ static void test_megaroms(void)
     check(slot1_read(0x9800) == 0x7E && slot1_read(0x9880) == 0x55,
           "Konami SCC bank 0x3F exposes SCC registers at $9800-$98FF");
     msx_cart_eject();
-
-    remove(p_a8);
-    remove(p_scc);
 }
 
 static void test_v9938_commands_and_scroll(void)
