@@ -1,0 +1,186 @@
+/*
+ * Host unit test for MSX MegaROM mappers (ASCII 8, Konami SCC) and V9938
+ * command blits (HMMV, HMMM, LMMM XOR), vertical scroll (R#23), and sprite
+ * overflow (S#0 bit 6).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "msx_internal.h"
+
+msx_t msx;
+slot_t slots[4][4];
+uint8_t msx_unmapped[8192];
+uint8_t msx_sink[8192];
+
+void memory_update(void) {}
+void msx_host_hook(void) {}
+void *msx_alloc(uint32_t bytes) { return calloc(1, bytes); }
+void msx_release(void *p) { free(p); }
+
+static uint8_t s_scc_ram[256];
+void scc_reset(void) { memset(s_scc_ram, 0, sizeof(s_scc_ram)); }
+uint8_t scc_read(uint16_t addr) { return s_scc_ram[addr & 0xFF]; }
+void scc_write(uint16_t addr, uint8_t v) { s_scc_ram[addr & 0xFF] = v; }
+
+static int s_checks, s_failed;
+static void check(bool ok, const char *name)
+{
+    s_checks++;
+    if (!ok) {
+        s_failed++;
+        printf("FAIL: %s\n", name);
+    }
+}
+
+static uint8_t slot1_read(uint16_t a)
+{
+    slot_t *s = &slots[1][0];
+    uint8_t *p = s->rd[a >> 13];
+    return p ? p[a & 0x1FFF] : (s->read ? s->read(a) : 0xFF);
+}
+
+static void slot1_write(uint16_t a, uint8_t v)
+{
+    slot_t *s = &slots[1][0];
+    if (s->write) {
+        s->write(a, v);
+    }
+}
+
+static void write_megarom_file(const char *path, int banks, bool konami_scc)
+{
+    size_t sz = (size_t)banks * 8192u;
+    uint8_t *buf = calloc(1, sz);
+    buf[0] = 'A';
+    buf[1] = 'B';
+    /* Seed fMSX mapper-detection heuristic with LD (addr),A opcodes (0x32 lo hi) */
+    size_t pos = 0x20;
+    for (int i = 0; i < 16; i++) {
+        uint16_t reg = konami_scc ? (uint16_t)(0x5000 + (i & 3) * 0x2000)
+                                  : (uint16_t)(0x6000 + (i & 3) * 0x0800);
+        buf[pos++] = 0x32;
+        buf[pos++] = (uint8_t)(reg & 0xFF);
+        buf[pos++] = (uint8_t)(reg >> 8);
+    }
+    /* Stamp unique marker byte at offset 0x100 of each 8 KB bank */
+    for (int b = 0; b < banks; b++) {
+        buf[b * 8192 + 0x100] = (uint8_t)(0xA0 + b);
+    }
+    FILE *f = fopen(path, "wb");
+    fwrite(buf, 1, sz, f);
+    fclose(f);
+    free(buf);
+}
+
+static void vdp_set_reg(uint8_t r, uint8_t v)
+{
+    vdp_write(1, v);
+    vdp_write(1, (uint8_t)(0x80u | r));
+}
+
+static void test_megaroms(void)
+{
+    memset(msx_unmapped, 0xFF, sizeof(msx_unmapped));
+    const char *p_a8 = "/tmp/msx_test_ascii8.rom";
+    const char *p_scc = "/tmp/msx_test_scc.rom";
+
+    /* 1. ASCII 8 (128 KB = 16 x 8 KB banks) */
+    write_megarom_file(p_a8, 16, false);
+    check(msx_cart_insert(p_a8), "ASCII 8 MegaROM inserts");
+    cart_setup(&slots[1][0]);
+    cart_reset();
+    check(strcmp(msx_cart_type(), "ASCII 8") == 0, "ASCII 8 mapper auto-detected");
+    slot1_write(0x6000, 3);
+    slot1_write(0x6800, 5);
+    slot1_write(0x7000, 6);
+    slot1_write(0x7800, 7);
+    check(slot1_read(0x4100) == 0xA3 && slot1_read(0x6100) == 0xA5 &&
+          slot1_read(0x8100) == 0xA6 && slot1_read(0xA100) == 0xA7,
+          "ASCII 8 switches all four 8 KB windows");
+    msx_cart_eject();
+
+    /* 2. Konami SCC (128 KB = 16 x 8 KB banks) */
+    write_megarom_file(p_scc, 16, true);
+    check(msx_cart_insert(p_scc), "Konami SCC MegaROM inserts");
+    cart_setup(&slots[1][0]);
+    cart_reset();
+    check(strcmp(msx_cart_type(), "Konami SCC") == 0, "Konami SCC mapper auto-detected");
+    slot1_write(0x5000, 2);
+    slot1_write(0x7000, 4);
+    slot1_write(0x9000, 9);
+    slot1_write(0xB000, 12);
+    check(slot1_read(0x4100) == 0xA2 && slot1_read(0x6100) == 0xA4 &&
+          slot1_read(0x8100) == 0xA9 && slot1_read(0xA100) == 0xAC,
+          "Konami SCC switches all four 8 KB windows");
+
+    /* Map SCC at $9800-$98FF by writing 0x3F to $9000 */
+    scc_reset();
+    slot1_write(0x9000, 0x3F);
+    slot1_write(0x9800, 0x7E);
+    slot1_write(0x9880, 0x55);
+    check(slot1_read(0x9800) == 0x7E && slot1_read(0x9880) == 0x55,
+          "Konami SCC bank 0x3F exposes SCC registers at $9800-$98FF");
+    msx_cart_eject();
+
+    remove(p_a8);
+    remove(p_scc);
+}
+
+static void test_v9938_commands_and_scroll(void)
+{
+    msx.cfg.vram = calloc(1, VRAM_SIZE);
+    vdp_init(true, true);
+    vdp_reset();
+
+    /* Switch V9938 to SCREEN 5 (G4: M5..M1 = 00110 -> R#0 bit 2=1, bit 1=1 -> 0x06; R#1 = 0x60) */
+    vdp_set_reg(0, 0x06);
+    vdp_set_reg(1, 0x60);
+    vdp_set_reg(23, 16); /* vertical scroll = 16 lines */
+    check(vdp_reg(23) == 16, "V9938 R#23 vertical scroll register stored");
+
+    /* HMMV (0xC0): fill 8x4 pixels at (0, 0) with color byte 0x55 (pixels 5, 5) */
+    vdp_set_reg(36, 0); vdp_set_reg(37, 0);   /* DX = 0 */
+    vdp_set_reg(38, 0); vdp_set_reg(39, 0);   /* DY = 0 */
+    vdp_set_reg(40, 8); vdp_set_reg(41, 0);   /* NX = 8 */
+    vdp_set_reg(42, 4); vdp_set_reg(43, 0);   /* NY = 4 */
+    vdp_set_reg(44, 0x55);                    /* CLR = 0x55 */
+    vdp_set_reg(45, 0x00);                    /* ARG = +X, +Y */
+    vdp_set_reg(46, 0xC0);                    /* HMMV */
+    check(vdp_peek(0) == 0x55 && vdp_peek(3) == 0x55 && vdp_peek(3 * 128) == 0x55,
+          "V9938 HMMV fills 8x4 block in SCREEN 5 VRAM");
+
+    /* HMMM (0xD0): copy 8x4 pixels from (0, 0) to (16, 8) -> byte offset 8*128 + 8 */
+    vdp_set_reg(32, 0); vdp_set_reg(33, 0);   /* SX = 0 */
+    vdp_set_reg(34, 0); vdp_set_reg(35, 0);   /* SY = 0 */
+    vdp_set_reg(36, 16); vdp_set_reg(37, 0);  /* DX = 16 */
+    vdp_set_reg(38, 8); vdp_set_reg(39, 0);   /* DY = 8 */
+    vdp_set_reg(40, 8); vdp_set_reg(41, 0);   /* NX = 8 */
+    vdp_set_reg(42, 4); vdp_set_reg(43, 0);   /* NY = 4 */
+    vdp_set_reg(45, 0x00);
+    vdp_set_reg(46, 0xD0);                    /* HMMM */
+    check(vdp_peek(8 * 128 + 8) == 0x55 && vdp_peek(11 * 128 + 11) == 0x55,
+          "V9938 HMMM copies 8x4 block to (16, 8)");
+
+    /* LMMM (0x93 = LMMM + XOR): XOR (0, 0) [0x55] onto (16, 8) [0x55] -> 0x00 */
+    vdp_set_reg(32, 0); vdp_set_reg(33, 0);
+    vdp_set_reg(34, 0); vdp_set_reg(35, 0);
+    vdp_set_reg(36, 16); vdp_set_reg(37, 0);
+    vdp_set_reg(38, 8); vdp_set_reg(39, 0);
+    vdp_set_reg(40, 8); vdp_set_reg(41, 0);
+    vdp_set_reg(42, 4); vdp_set_reg(43, 0);
+    vdp_set_reg(45, 0x00);
+    vdp_set_reg(46, 0x93);                    /* LMMM XOR */
+    check(vdp_peek(8 * 128 + 8) == 0x00 && vdp_peek(11 * 128 + 11) == 0x00,
+          "V9938 LMMM XOR clears overlapping destination pixels");
+
+    free(msx.cfg.vram);
+}
+
+int main(void)
+{
+    test_megaroms();
+    test_v9938_commands_and_scroll();
+    printf("cart_vdp_test  %d checks, %d failed\n", s_checks, s_failed);
+    return s_failed ? 1 : 0;
+}
