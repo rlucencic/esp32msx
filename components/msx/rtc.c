@@ -14,12 +14,40 @@ static struct {
     uint8_t mode;               /* register 13 */
     uint8_t block1[13];
     uint8_t ram[2][13];
-    int64_t offset;             /* seconds the MSX's time is from the board's */
+    bool guest_set;             /* guest wrote a time register: immune to host NTP jumps */
+    time_t guest_time;          /* current guest epoch seconds when guest_set */
+    time_t last_host;           /* last observed host time(NULL) */
+    time_t (*now_fn)(void);     /* optional host clock hook for tests */
 } rtc;
+
+/* 1980-01-01 00:00:00 UTC: earliest year representable by the RP5C01 */
+#define RP5C01_MIN_TIME ((time_t)315532800)
+
+static time_t host_now(void)
+{
+    return rtc.now_fn ? rtc.now_fn() : time(NULL);
+}
+
+static time_t current_time(void)
+{
+    time_t h = host_now();
+    if (rtc.guest_set) {
+        /* Advance guest time only on normal forward ticks (0..60 s),
+         * ignoring large NTP forward jumps or backward corrections. */
+        int64_t delta = (int64_t)h - (int64_t)rtc.last_host;
+        if (delta > 0 && delta <= 60) {
+            rtc.guest_time += (time_t)delta;
+        }
+        rtc.last_host = h;
+        return rtc.guest_time;
+    }
+    rtc.last_host = h;
+    return h < RP5C01_MIN_TIME ? RP5C01_MIN_TIME : h;
+}
 
 static void now_tm(struct tm *tm)
 {
-    time_t t = time(NULL) + rtc.offset;
+    time_t t = current_time();
     localtime_r(&t, tm);
 }
 
@@ -28,38 +56,66 @@ static uint8_t time_reg(int r)
     struct tm tm;
     now_tm(&tm);
     int year = tm.tm_year + 1900 - 1980;
+    if (year < 0) {
+        year = 0;
+    }
+    bool h24 = (rtc.block1[10] & 1) != 0;
+    int hour = tm.tm_hour;
+    int pm = 0;
+    if (!h24) {
+        pm = hour >= 12 ? 2 : 0;
+        hour %= 12;
+    }
     switch (r) {
-    case 0: return tm.tm_sec % 10;
-    case 1: return tm.tm_sec / 10;
-    case 2: return tm.tm_min % 10;
-    case 3: return tm.tm_min / 10;
-    case 4: return tm.tm_hour % 10;
-    case 5: return tm.tm_hour / 10;
-    case 6: return tm.tm_wday;
-    case 7: return tm.tm_mday % 10;
-    case 8: return tm.tm_mday / 10;
-    case 9: return (tm.tm_mon + 1) % 10;
-    case 10: return (tm.tm_mon + 1) / 10;
-    case 11: return year % 10;
-    case 12: return (year / 10) % 10;
+    case 0: return (uint8_t)(tm.tm_sec % 10);
+    case 1: return (uint8_t)(tm.tm_sec / 10);
+    case 2: return (uint8_t)(tm.tm_min % 10);
+    case 3: return (uint8_t)(tm.tm_min / 10);
+    case 4: return (uint8_t)(hour % 10);
+    case 5: return (uint8_t)((hour / 10) | pm);
+    case 6: return (uint8_t)tm.tm_wday;
+    case 7: return (uint8_t)(tm.tm_mday % 10);
+    case 8: return (uint8_t)(tm.tm_mday / 10);
+    case 9: return (uint8_t)((tm.tm_mon + 1) % 10);
+    case 10: return (uint8_t)((tm.tm_mon + 1) / 10);
+    case 11: return (uint8_t)(year % 10);
+    case 12: return (uint8_t)((year / 10) % 10);
     default: return 0;
     }
 }
 
-/* The MSX sets a time field: the offset follows */
+/* The MSX sets a time field: switch to guest-set mode immune to NTP jumps */
 static void set_time_reg(int r, uint8_t v)
 {
     struct tm tm;
     now_tm(&tm);
     int year = tm.tm_year + 1900 - 1980;
+    if (year < 0) {
+        year = 0;
+    }
     int mon = tm.tm_mon + 1;
+    bool h24 = (rtc.block1[10] & 1) != 0;
     switch (r) {
     case 0: tm.tm_sec = tm.tm_sec / 10 * 10 + v; break;
     case 1: tm.tm_sec = tm.tm_sec % 10 + v * 10; break;
     case 2: tm.tm_min = tm.tm_min / 10 * 10 + v; break;
     case 3: tm.tm_min = tm.tm_min % 10 + v * 10; break;
-    case 4: tm.tm_hour = tm.tm_hour / 10 * 10 + v; break;
-    case 5: tm.tm_hour = tm.tm_hour % 10 + (v & 3) * 10; break;
+    case 4:
+        if (h24) {
+            tm.tm_hour = tm.tm_hour / 10 * 10 + v;
+        } else {
+            int pm = tm.tm_hour >= 12 ? 12 : 0;
+            tm.tm_hour = pm + ((tm.tm_hour % 12) / 10) * 10 + v;
+        }
+        break;
+    case 5:
+        if (h24) {
+            tm.tm_hour = tm.tm_hour % 10 + (v & 3) * 10;
+        } else {
+            int pm = (v & 2) ? 12 : 0;
+            tm.tm_hour = pm + ((tm.tm_hour % 12) % 10) + (v & 1) * 10;
+        }
+        break;
     case 7: tm.tm_mday = tm.tm_mday / 10 * 10 + v; break;
     case 8: tm.tm_mday = tm.tm_mday % 10 + (v & 3) * 10; break;
     case 9: mon = mon / 10 * 10 + v; break;
@@ -76,9 +132,20 @@ static void set_time_reg(int r, uint8_t v)
     tm.tm_isdst = -1;
     time_t t = mktime(&tm);
     if (t != (time_t)-1) {
-        rtc.offset += (int64_t)t - (int64_t)(time(NULL) + rtc.offset);
+        rtc.guest_set = true;
+        rtc.guest_time = t;
+        rtc.last_host = host_now();
     }
 }
+
+#ifndef ESP_PLATFORM
+void rtc_set_host_clock(time_t (*fn)(void))
+{
+    rtc.now_fn = fn;
+    rtc.guest_set = false;
+    rtc.last_host = host_now();
+}
+#endif
 
 /* Block 2 as a European MSX2 leaves the factory: ID $A, no adjust, SCREEN
  * 0, WIDTH 40, COLOR 15,4,4 (without the ID the BIOS writes its own

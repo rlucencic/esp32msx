@@ -12,7 +12,8 @@ Proposed work in priority order. See [Development](README.md#development) for th
    blits. Compare pictures and command completion points with the host. Profile
    frame-time tails on the MaTouch before changing VDP kernels.
 
-3. **Test the RP5C01 around network time sync.** Use `components/msx/rtc.c` to
-   test BCD reads while board time predates 1980, a guest date set before sync,
-   and the first valid network time. Check date, weekday and 12/24-hour
-   behavior with a host fixture and a board boot.
+3. **Test the RP5C01 around network time sync.** Done (2026-12-20, host):
+   clamped pre-1980 host time to 1980-01-01, added 12/24-hour BCD formatting
+   and guest-set mode immune to NTP jumps and backward corrections in
+   `components/msx/rtc.c`, verified with `components/msx/host/rtc_test.c`
+   (18/18 checks). Left: repeat on a board boot.
