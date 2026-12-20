@@ -44,5 +44,5 @@ clean:
 check: $(BUILD)/cart_vdp_test
 	./$<
 
-$(BUILD)/cart_vdp_test: cart_vdp_test.c $(BUILD)/msx/cart.o $(BUILD)/msx/vdp.o
+$(BUILD)/cart_vdp_test: cart_vdp_test.c $(BUILD)/msx/cart.o $(BUILD)/msx/vdp.o $(BUILD)/msx/psg.o
 	$(CC) $(CFLAGS) $^ -lm -o $@

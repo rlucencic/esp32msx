@@ -19,11 +19,6 @@ void msx_host_hook(void) {}
 void *msx_alloc(uint32_t bytes) { return calloc(1, bytes); }
 void msx_release(void *p) { free(p); }
 
-static uint8_t s_scc_ram[256];
-void scc_reset(void) { memset(s_scc_ram, 0, sizeof(s_scc_ram)); }
-uint8_t scc_read(uint16_t addr) { return s_scc_ram[addr & 0xFF]; }
-void scc_write(uint16_t addr, uint8_t v) { s_scc_ram[addr & 0xFF] = v; }
-
 static int s_checks, s_failed;
 static void check(bool ok, const char *name)
 {
@@ -121,12 +116,32 @@ static void test_megaroms(void)
           "Konami SCC switches all four 8 KB windows");
 
     /* Map SCC at $9800-$98FF by writing 0x3F to $9000 */
+    msx_audio_enable(true);
+    audio_init();
     scc_reset();
     slot1_write(0x9000, 0x3F);
-    slot1_write(0x9800, 0x7E);
+    for (int i = 0; i < 32; i++) {
+        slot1_write(0x9800 + i, i < 16 ? 0x7e : 0x82);
+    }
     slot1_write(0x9880, 0x55);
-    check(slot1_read(0x9800) == 0x7E && slot1_read(0x9880) == 0x55,
-          "Konami SCC bank 0x3F exposes SCC registers at $9800-$98FF");
+    slot1_write(0x988A, 15);
+    slot1_write(0x988F, 1);
+    msx_sound_t sound;
+    msx_get_sound(&sound);
+    check(slot1_read(0x9800) == 0x7E && slot1_read(0x9880) == 0xFF &&
+          sound.scc && sound.scc_freq[0] == 0x55 && sound.scc_on == 1,
+          "SCC waveform is readable, frequency is write-only");
+    int16_t samples[256 * 2];
+    msx.clock += T_PER_SAMPLE * 256;
+    audio_frame_end();
+    int n = msx_audio_render(samples, 256);
+    int low = 0, high = 0;
+    for (int i = 0; i < n; i++) {
+        if (samples[2 * i] < low) low = samples[2 * i];
+        if (samples[2 * i] > high) high = samples[2 * i];
+    }
+    check(n == 256 && low < 0 && high > 0, "SCC channel 1 renders both halves of a square wave");
+    msx_audio_enable(false);
     msx_cart_eject();
 }
 
@@ -177,6 +192,20 @@ static void test_v9938_commands_and_scroll(void)
     check(vdp_peek(8 * 128 + 8) == 0x00 && vdp_peek(11 * 128 + 11) == 0x00,
           "V9938 LMMM XOR clears overlapping destination pixels");
 
+    /* Scroll a coloured scanline into view. Place nine sprites at Y=15 so
+     * the first visible line (source line 16) exceeds mode 2's limit. */
+    static uint16_t frame[MSX_SCREEN_WIDTH * MSX_SCREEN_HEIGHT];
+    msx.cfg.frame = frame;
+    vdp_set_reg(5, 0x7c);
+    vdp_set_reg(2, 0x1f);
+    memset(msx.cfg.vram + 16 * 128, 0x55, 128);
+    for (int i = 0; i < 9; i++) msx.cfg.vram[0x3e00 + 4 * i] = 15;
+    msx.cfg.vram[0x3e00 + 4 * 9] = 216;
+    int top = (MSX_SCREEN_HEIGHT - 192) / 2;
+    for (int line = 0; line <= top + 1; line++) vdp_line(line);
+    check(frame[top * MSX_SCREEN_WIDTH + 64] != frame[(top + 1) * MSX_SCREEN_WIDTH + 64],
+          "R#23 brings scanline 16 to the top of the display");
+    check((vdp_status_reg(0) & 0x5f) == 0x48, "sprite overflow reports the ninth sprite");
     free(msx.cfg.vram);
 }
 
