@@ -39,3 +39,10 @@ clean:
 	rm -rf $(BUILD)
 
 .PHONY: all clean
+
+.PHONY: check
+check: $(BUILD)/cart_vdp_test
+	./$<
+
+$(BUILD)/cart_vdp_test: cart_vdp_test.c $(BUILD)/msx/cart.o $(BUILD)/msx/vdp.o
+	$(CC) $(CFLAGS) $^ -lm -o $@
