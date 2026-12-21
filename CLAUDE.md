@@ -48,7 +48,8 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
 - `../esp32emu/tools/emu_console.py PORT log N | screenshot F.png | lcd F.png | send "cmd" ... | info | reset | profile ELF [N]`
   with the IDF venv's Python (`-I`).
 - `curl http://msx.local/api/status`; disks `curl -T img http://msx.local/disks/`,
-  `PUT /api/drive/<n>` (1 and 2 the floppies, 3 the hard disk, 4 the cartridge).
+  `PUT /api/drive/<n>` (1 and 2 the floppies, 3 the hard disk, 4 the cartridge,
+  5 the second cartridge).
 - The web page's machine card (`status()`, `main/main.c`) shows the state
   now: the Z80's interrupt mode, the slot in each page and what's there
   (BIOS, BASIC, a mapper segment, a MegaROM's banks, SUB-ROM, disk ROM,
@@ -95,8 +96,8 @@ at 50 or 60 Hz, with the MSX2's mapper in KB (128 to 2048, the Tab5 4096). Touch
   after any change of the primary slots (PPI A), a subslot register (`$FFFF`
   of an expanded slot: the core hands those accesses over), a mapper segment
   or a cartridge bank. Slot 0 BIOS, 1 the cartridge, 2 the Sunrise IDE
-  (Nextor; only with a hard disk inserted), 3-0 RAM / mapper, 3-1 SUB-ROM,
-  3-2 disk ROM.
+  (Nextor; only with a hard disk inserted) or else the second cartridge,
+  3-0 RAM / mapper, 3-1 SUB-ROM, 3-2 disk ROM.
 - **The mapper's size** (setup screen "Memory", MSX2 only; an MSX1's row is
   its one 64 KB button: the runtime's `choice_names()`): `reserve_memory()`
   reserves the chosen size at power-on (as much as fits next to 3 MB for
@@ -132,7 +133,17 @@ at 50 or 60 Hz, with the MSX2's mapper in KB (128 to 2048, the Tab5 4096). Touch
   real MSX with a Nextor cartridge); without one, the floppies are A: and B:.
 - **Cartridges**: plain up to 64 KB (placed by their header) and MegaROMs
   (ASCII 8, ASCII 16, Konami, Konami SCC), the mapper guessed from the code
-  as fMSX does.
+  as fMSX does, or chosen (2026-12-21): the setup screen's **Mapper** row
+  (Auto, ASCII 8, ASCII 16, Konami, SCC; NVS `mapper`) for slot 1, at the
+  next start (`msx_cart_mapper()`, then any size goes through that
+  mapper); the drive's web row says "(guessed)" or "(chosen)". A second
+  cartridge (drive **Cartridge 2**, 2026-12-21) goes in slot 2 while no
+  hard disk puts the Sunrise IDE there: each refuses while the other is
+  in, with the reason; its mapper is always guessed (a row for each slot
+  would make seven setup rows with the sound's; the runtime takes six
+  choices, `EMU_UI_MAX_CHOICES`, and seven rows weren't tried on the
+  boards' 600-pixel screen). The SCC is one chip: two SCC cartridges share it.
+  The web page's MegaROM banks are slot 1's.
 - **Clock**: RP5C01 on both models (MSX1 BIOSes with a clock ask for the
   date without one); block 2 starts with the BIOS's defaults (else SCREEN 1,
   WIDTH 29).
@@ -140,8 +151,8 @@ at 50 or 60 Hz, with the MSX2's mapper in KB (128 to 2048, the Tab5 4096). Touch
 ### Persistent state
 
 - NVS `msx`: `model`, `video`, `floppy`, `joystick`, `ram_kb` (the MSX2's
-  mapper, default 512); `msxdisks`: the
-  drives' images. SD card: images in `msx/`, cartridges and overriding
+  mapper, default 512), `mapper` (slot 1's cartridge, 0 guessed);
+  `msxdisks`: the drives' images (`disk_e` the second cartridge). SD card: images in `msx/`, cartridges and overriding
   ROMs in `msx/roms/`.
 
 ## Performance (measured 2026-10-18)
@@ -249,7 +260,8 @@ at 50 or 60 Hz, with the MSX2's mapper in KB (128 to 2048, the Tab5 4096). Touch
   [frames] [out.ppm]`. Environment: `MSX_ROMS=<folder>`, `MSX_MODEL=2`,
   `MSX_RAM=<KB>`, `MSX_HZ=50|60`, `MSX_NODISK=1`, `MSX_DISKA=`, `MSX_DISKB=`,
   `MSX_NEWDISK=<path>`, `MSX_NEWHD=<path>`, `MSX_HD=<image>`,
-  `MSX_CART=<rom>`, `MSX_TEXT=1`, `MSX_WAV=<file>`, `MSX_TRACE=<pc>:<n>`,
+  `MSX_CART=<rom>` (`MSX_CART2` slot 2's), `MSX_MAPPER=<0-4>`
+  (`MSX_MAPPER2`), `MSX_TEXT=1`, `MSX_WAV=<file>`, `MSX_TRACE=<pc>:<n>`,
   `MSX_STATUS=1`, `MSX_SCRIPT=<file>` (lines `<frame> <command>`: `type`,
   `key <n> 0|1`, `joy <port> <bits>`, `shot <file.ppm>`, `text`,
   `insert <drive 1-2> <path>`, `eject <drive>`, `reset`, `peek <hex>`,
@@ -261,6 +273,16 @@ at 50 or 60 Hz, with the MSX2's mapper in KB (128 to 2048, the Tab5 4096). Touch
   row (2026-10-18): MSX1 shows its 64 KB, MSX2 the sizes; 2 MB on the
   MaTouch and 4 MB on the Tab5 restarted the board into an MSX2 with that
   much, the mapper registers read 83 82 81 80 and 03 02 01 00.
+- **Cartridges** (`tools/cartcheck.py test build/msx_host roms`, made ROMs,
+  no disk ROM so $E1xx is free; 2026-12-21): a 128 KB MegaROM whose INIT
+  writes $6000 and reads $4100 from RAM (ASCII 16 sees bank 3, Konami its
+  fixed bank 0): guessed ASCII 16, Konami chosen, ASCII 16 chosen; a plain
+  ROM in slot 2 beside it (both INITs), alone, and not with a hard disk
+  in (the IDE takes slot 2): 9 checks. `make -C components/msx/host
+  check` (14) as before. sdlmsx headless: both from the command line
+  (sdlemu's images fill successive drives since), "ASCII 16 (guessed)",
+  the Mapper row's Konami after a reset "(chosen)" with $A0, the hard
+  disk and Cartridge 2 refusing each other.
 - **Not checked by hand**: games, a Bluetooth keyboard and joystick on the
   MSX, sound on the speakers.
 - **Free disk space** (web page): floppies' FAT12 (`msx_floppy_space()`)

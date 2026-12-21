@@ -154,8 +154,8 @@ static void setup_slots(void)
         msx.expanded[p] = false;
     }
     slot_rom(&slots[0][0], msx.cfg.bios, 0, 4);
-    if (cart_present()) {
-        cart_setup(&slots[1][0]);
+    if (cart_present(0)) {
+        cart_setup(0, &slots[1][0]);
     }
     msx.expanded[3] = true;
     slot_t *ram = &slots[3][0];
@@ -183,6 +183,8 @@ static void setup_slots(void)
          * hard disk gave "Disk I/O error")
          */
         ide_setup(&slots[2][0]);
+    } else if (cart_present(1)) {
+        cart_setup(1, &slots[2][0]);        /* a second cartridge where the IDE isn't */
     }
 }
 

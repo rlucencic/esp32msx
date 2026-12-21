@@ -106,11 +106,19 @@ bool msx_hd_create(const char *path, uint32_t bytes);       /* MBR + one FAT16 p
 bool msx_floppy_space(int drive, uint64_t *free_bytes, uint64_t *size);
 bool msx_hd_space(uint64_t *free_bytes, uint64_t *size);
 
-/* The cartridge (.rom): takes effect at the next start */
-bool msx_cart_insert(const char *path);
-void msx_cart_eject(void);
-const char *msx_cart_path(void);
-const char *msx_cart_type(void);    /* "ASCII 16", ... */
+/* The cartridges (.rom): n 0 in slot 1, 1 in slot 2 (while no hard disk
+ * puts the Sunrise IDE there). Each takes effect at the next start.
+ */
+#define MSX_CARTS               2
+
+bool msx_cart_insert(int n, const char *path);
+void msx_cart_eject(int n);
+const char *msx_cart_path(int n);
+const char *msx_cart_type(int n);   /* "ASCII 16", ... */
+/* The mapper: 0 guessed from the code (plain up to 64 KB), 1 ASCII 8,
+ * 2 ASCII 16, 3 Konami, 4 Konami SCC (any size then). At the next start. */
+void msx_cart_mapper(int n, int mapper);
+bool msx_cart_chosen(int n);        /* its mapper was chosen, not guessed */
 
 /* Sound: 16-bit stereo at MSX_AUDIO_HZ, rendered on another task */
 void msx_audio_enable(bool enable);

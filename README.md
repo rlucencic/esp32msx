@@ -90,7 +90,15 @@ core this one shares with the Amstrad and the Spectrum.
   (32 or 128 MB). With a hard disk in, Nextor starts first: the hard disk is
   A: and the floppies B: and C:, as on an MSX with a Nextor cartridge
 - **ROM cartridges**: plain ROMs up to 64 KB and MegaROMs (ASCII 8, ASCII
-  16, Konami, Konami SCC), the mapper found from the code
+  16, Konami, Konami SCC), the mapper found from the code, or chosen on the
+  setup screen's **Mapper** row when the guess is wrong (it applies to
+  **Cartridge** at the next start; the drive's status says "guessed" or
+  "chosen")
+- **Two cartridge slots**: **Cartridge** is slot 1, **Cartridge 2** slot 2
+  (its mapper always found from the code). Slot 2 is also where the hard
+  disk's Sunrise IDE goes, so Cartridge 2 and the hard disk can't be in at
+  the same time: each says so when the other is in. Two SCC cartridges
+  share the one SCC.
 
 **Around it**
 - **Setup screen** before the MSX starts, and any time while it runs (hold

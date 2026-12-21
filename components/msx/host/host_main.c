@@ -12,7 +12,9 @@
  *   MSX_DISKA=, MSX_DISKB=   floppy images
  *   MSX_NEWDISK=<path>       make a blank 720 KB disk first; MSX_NEWHD=<path> a 32 MB hard disk
  *   MSX_HD=<image>           hard disk (with nextor.rom)
- *   MSX_CART=<rom>           cartridge
+ *   MSX_CART=<rom>           cartridge in slot 1; MSX_CART2 in slot 2
+ *   MSX_MAPPER=<0-4>         slot 1's mapper: 0 guessed, 1 ASCII 8, 2 ASCII 16,
+ *                            3 Konami, 4 Konami SCC (MSX_MAPPER2: slot 2's)
  *   MSX_SCRIPT=<file>        lines "<frame> <command> ...":
  *                              type <text> (\n is RETURN), key <row*8+col> 0|1,
  *                              joy <port> <bits>, shot <file.ppm>, text,
@@ -273,8 +275,13 @@ int main(int argc, char **argv)
     if (getenv("MSX_HD") && !msx_hd_insert(getenv("MSX_HD"))) {
         fprintf(stderr, "can't open %s\n", getenv("MSX_HD"));
     }
-    if (getenv("MSX_CART") && !msx_cart_insert(getenv("MSX_CART"))) {
-        fprintf(stderr, "can't load %s\n", getenv("MSX_CART"));
+    for (int n = 0; n < MSX_CARTS; n++) {
+        const char *cart = getenv(n ? "MSX_CART2" : "MSX_CART");
+        const char *mapper = getenv(n ? "MSX_MAPPER2" : "MSX_MAPPER");
+        msx_cart_mapper(n, mapper ? atoi(mapper) : 0);
+        if (cart && !msx_cart_insert(n, cart)) {
+            fprintf(stderr, "can't load %s\n", cart);
+        }
     }
     if (!msx_init(&cfg)) {
         fprintf(stderr, "msx_init failed\n");
@@ -286,8 +293,10 @@ int main(int argc, char **argv)
             fprintf(stderr, "can't load %s\n", getenv(name));
         }
     }
-    if (msx_cart_type()) {
-        printf("host: cartridge %s\n", msx_cart_type());
+    for (int n = 0; n < MSX_CARTS; n++) {
+        if (msx_cart_type(n)) {
+            printf("host: cartridge %d %s (%s)\n", n + 1, msx_cart_type(n), msx_cart_chosen(n) ? "chosen" : "guessed");
+        }
     }
     if (getenv("MSX_SCRIPT")) {
         load_script(getenv("MSX_SCRIPT"));

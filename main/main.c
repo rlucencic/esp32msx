@@ -128,6 +128,8 @@ static bool start(void)
     snprintf(s_rom_text, sizeof(s_rom_text), "%s%s%s%s", msx2 ? "msx2.rom, msx2ext.rom" : "msx.rom",
              disk ? ", disk.rom" : settings.floppy ? " (no disk.rom: no floppies)" : "",
              nextor ? ", nextor.rom" : msx_hd_path() ? " (no nextor.rom: no hard disk)" : "", "");
+    msx_cart_mapper(0, settings.mapper);    /* slot 1's: the setup screen's Mapper */
+    msx_cart_mapper(1, 0);                  /* slot 2's: guessed */
     if (!msx_init(&s_cfg)) {
         emu_set_message("The MSX could not be set up: see the log.");
         return false;
@@ -349,11 +351,29 @@ static void ram_set(int i)
     }
 }
 
+/* Slot 1's cartridge mapper: guessed from the code, or one of the four
+ * (msx_cart_mapper()); applied at the next start */
+static const char *const mapper_names[] = { "Auto", "ASCII 8", "ASCII 16", "Konami", "SCC", NULL };
+
+static int mapper_get(void)
+{
+    return settings.mapper;
+}
+
+static void mapper_set(int i)
+{
+    if (i >= 0 && i <= 4) {
+        settings.mapper = i;
+        settings_save();
+    }
+}
+
 static const emu_choice_t choices[] = {
     { "Model", model_names, model_get, model_set, false },
     { "Memory", ram_names, ram_get, ram_set, false },
     { "Video", video_names, video_get, video_set, false },
     { "Floppy", floppy_names, floppy_get, floppy_set, false },
+    { "Mapper", mapper_names, mapper_get, mapper_set, false },
 };
 
 /* ---- Drives: two floppies, the hard disk, the cartridge ----
@@ -363,7 +383,7 @@ static const emu_choice_t choices[] = {
  * "Floppy 2" here.
  */
 
-enum { DRIVE_A, DRIVE_B, DRIVE_HD, DRIVE_CART, DRIVES };
+enum { DRIVE_A, DRIVE_B, DRIVE_HD, DRIVE_CART, DRIVE_CART2, DRIVES };
 
 #define FLOPPY_720K     737280
 #define FLOPPY_360K     368640
@@ -372,7 +392,7 @@ enum { DRIVE_A, DRIVE_B, DRIVE_HD, DRIVE_CART, DRIVES };
 
 static const char *const extensions[] = { ".dsk", ".hdd", ".img", ".rom", ".mx1", ".mx2", NULL };
 static const char *const cart_extensions[] = { ".rom", ".mx1", ".mx2", NULL };     /* in msx/roms */
-static const char *const drive_names[] = { "Floppy 1", "Floppy 2", "Hard disk", "Cartridge" };
+static const char *const drive_names[] = { "Floppy 1", "Floppy 2", "Hard disk", "Cartridge", "Cartridge 2" };
 static const disks_size_t sizes[] = {
     { FLOPPY_720K, "720 KB double-sided disk" },
     { FLOPPY_360K, "360 KB single-sided disk" },
@@ -398,14 +418,14 @@ static bool accepts(int drive, const char *name)
 {
     switch (drive) {
     case DRIVE_HD: return has_ext(name, ".hdd") || has_ext(name, ".img");
-    case DRIVE_CART: return is_cart(name);
+    case DRIVE_CART: case DRIVE_CART2: return is_cart(name);
     default: return has_ext(name, ".dsk");
     }
 }
 
 static bool takes_blank(int drive)
 {
-    return drive != DRIVE_CART;
+    return drive < DRIVE_CART;
 }
 
 static uint32_t default_size(int drive)
@@ -493,6 +513,10 @@ static bool insert(int drive, const char *path)
     }
     switch (drive) {
     case DRIVE_HD:
+        if (msx_cart_path(1)) {
+            emu_set_message("Slot 2 holds Cartridge 2: eject it before the hard disk (its Sunrise IDE goes there).");
+            return false;
+        }
         if (!msx_hd_insert(path)) {
             return false;
         }
@@ -500,7 +524,13 @@ static bool insert(int drive, const char *path)
         restart_if_started();
         return true;
     case DRIVE_CART:
-        if (!msx_cart_insert(path)) {
+    case DRIVE_CART2:
+        if (drive == DRIVE_CART2 && msx_hd_path()) {
+            emu_set_message("Slot 2 holds the hard disk's Sunrise IDE: eject the hard disk first.");
+            return false;
+        }
+        if (!msx_cart_insert(drive - DRIVE_CART, path)) {
+            emu_set_message("Not a cartridge image: 8 KB to 4 MB.");
             return false;
         }
         restart_if_started();
@@ -525,7 +555,8 @@ static void eject(int drive)
         restart_if_started();
         break;
     case DRIVE_CART:
-        msx_cart_eject();
+    case DRIVE_CART2:
+        msx_cart_eject(drive - DRIVE_CART);
         restart_if_started();
         break;
     default:
@@ -538,14 +569,14 @@ static const char *path(int drive)
 {
     switch (drive) {
     case DRIVE_HD: return msx_hd_path();
-    case DRIVE_CART: return msx_cart_path();
+    case DRIVE_CART: case DRIVE_CART2: return msx_cart_path(drive - DRIVE_CART);
     default: return msx_floppy_path(drive);
     }
 }
 
 static bool write_protected(int drive)
 {
-    return drive == DRIVE_CART || (drive < DRIVE_HD && msx_floppy_write_protected(drive));
+    return drive >= DRIVE_CART || (drive < DRIVE_HD && msx_floppy_write_protected(drive));
 }
 
 static const disks_config_t disks = {
@@ -553,7 +584,7 @@ static const disks_config_t disks = {
     .extensions = extensions,
     .cart_extensions = cart_extensions,
     .description = "Images (.DSK .HDD .ROM)",
-    .title = "Drives and cartridge",
+    .title = "Drives and cartridges",
     .button = "Disks",
     .nvs_namespace = "msxdisks",
     .drives = DRIVES,
@@ -834,8 +865,11 @@ static void status(emu_json_t *j, int section)
             reads = s.hd_reads;
             writes = s.hd_writes;
             light = s.hd_busy;
-        } else {
-            detail = msx_cart_type();
+        } else if (name) {
+            int n = d - DRIVE_CART;
+            snprintf(text, sizeof(text), "%s (%s)", msx_cart_type(n) ? msx_cart_type(n) : "?",
+                     msx_cart_chosen(n) ? "chosen" : "guessed");
+            detail = text;
         }
         uint64_t free_bytes = 0, size = d <= DRIVE_HD ? space_get(d, &free_bytes) : 0;
         emu_json_drive_space(j, drive_names[d], name, write_protected(d), light, reads, writes, detail, free_bytes,

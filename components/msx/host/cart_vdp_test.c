@@ -69,7 +69,7 @@ static bool load_megarom(char *path, int banks, bool konami_scc)
     if (fd >= 0) {
         bool written = write(fd, buf, sz) == (ssize_t)sz;
         close(fd);
-        ok = written && msx_cart_insert(path);
+        ok = written && msx_cart_insert(0, path);
         unlink(path);
     }
     free(buf);
@@ -90,9 +90,9 @@ static void test_megaroms(void)
 
     /* 1. ASCII 8 (128 KB = 16 x 8 KB banks) */
     check(load_megarom(p_a8, 16, false), "ASCII 8 MegaROM inserts");
-    cart_setup(&slots[1][0]);
+    cart_setup(0, &slots[1][0]);
     cart_reset();
-    check(strcmp(msx_cart_type(), "ASCII 8") == 0, "ASCII 8 mapper auto-detected");
+    check(strcmp(msx_cart_type(0), "ASCII 8") == 0, "ASCII 8 mapper auto-detected");
     slot1_write(0x6000, 3);
     slot1_write(0x6800, 5);
     slot1_write(0x7000, 6);
@@ -100,13 +100,13 @@ static void test_megaroms(void)
     check(slot1_read(0x4100) == 0xA3 && slot1_read(0x6100) == 0xA5 &&
           slot1_read(0x8100) == 0xA6 && slot1_read(0xA100) == 0xA7,
           "ASCII 8 switches all four 8 KB windows");
-    msx_cart_eject();
+    msx_cart_eject(0);
 
     /* 2. Konami SCC (128 KB = 16 x 8 KB banks) */
     check(load_megarom(p_scc, 16, true), "Konami SCC MegaROM inserts");
-    cart_setup(&slots[1][0]);
+    cart_setup(0, &slots[1][0]);
     cart_reset();
-    check(strcmp(msx_cart_type(), "Konami SCC") == 0, "Konami SCC mapper auto-detected");
+    check(strcmp(msx_cart_type(0), "Konami SCC") == 0, "Konami SCC mapper auto-detected");
     slot1_write(0x5000, 2);
     slot1_write(0x7000, 4);
     slot1_write(0x9000, 9);
@@ -142,7 +142,7 @@ static void test_megaroms(void)
     }
     check(n == 256 && low < 0 && high > 0, "SCC channel 1 renders both halves of a square wave");
     msx_audio_enable(false);
-    msx_cart_eject();
+    msx_cart_eject(0);
 }
 
 static void test_v9938_commands_and_scroll(void)
