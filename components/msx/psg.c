@@ -10,6 +10,7 @@
  * SCC's five channels step through their 32-byte waveforms every
  * frequency + 1 clocks; channel 5 plays channel 4's waveform.
  */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "msx_internal.h"
@@ -18,6 +19,7 @@
 #define EVENT_QUEUE         8192        /* power of two */
 #define EV_SCC              0x100       /* + the SCC register ($00-$8F) */
 #define EV_CLICK            0x200
+#define EV_OPLL             0x300       /* + YM2413 register ($00-$38) */
 
 static const uint8_t reg_mask[16] = {
     0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0xFF,
@@ -35,6 +37,7 @@ typedef struct {
 static struct {
     uint8_t reg[16];
     uint8_t sel;
+    uint8_t opll_sel;
     uint8_t scc[0x90];                  /* waveforms $00-$7F, frequencies, volumes, enable */
     bool enabled;
     audio_event_t *queue;
@@ -106,6 +109,27 @@ void scc_reset(void)
     memset(ay.scc, 0, sizeof(ay.scc));
     for (int r = 0x80; r < 0x90; r++) {
         push_event(EV_SCC + r, 0, 0);
+    }
+}
+
+void opll_reset(void)
+{
+    ay.opll_sel = 0;
+    for (int r = 0x20; r <= 0x28; r++) {
+        push_event(EV_OPLL + r, 0, 0);
+    }
+    push_event(EV_OPLL + 0x0E, 0, 0);
+}
+
+void opll_address(uint8_t v)
+{
+    ay.opll_sel = v & 0x3F;
+}
+
+void opll_write(uint8_t v, int at)
+{
+    if (ay.opll_sel <= 0x38) {
+        push_event(EV_OPLL + ay.opll_sel, v, at);
     }
 }
 
@@ -195,6 +219,208 @@ static void scc_step(int ch)
     ren.step[ch] = f < 9 ? 0 : (uint32_t)(((uint64_t)T_PER_SAMPLE << 16) / (f + 1));
 }
 
+/* ---- YM2413 (OPLL / MSX-MUSIC) 2-operator FM synthesizer ---- */
+
+/* Yamaha YM2413 15 built-in ROM instruments (8 bytes each: $00-$07) */
+static const uint8_t opll_rom_patch[15][8] = {
+    { 0x61, 0x61, 0x1E, 0x17, 0xF0, 0x7F, 0x00, 0x17 }, /* 1: Violin */
+    { 0x13, 0x41, 0x1A, 0x0D, 0xD8, 0xF7, 0x23, 0x13 }, /* 2: Guitar */
+    { 0x13, 0x01, 0x99, 0x00, 0xF2, 0xC4, 0x11, 0x23 }, /* 3: Piano */
+    { 0x31, 0x61, 0x0E, 0x07, 0xA8, 0x64, 0x70, 0x27 }, /* 4: Flute */
+    { 0x32, 0x21, 0x1E, 0x06, 0xE0, 0x76, 0x00, 0x28 }, /* 5: Clarinet */
+    { 0x31, 0x22, 0x16, 0x05, 0xE0, 0x71, 0x00, 0x18 }, /* 6: Oboe */
+    { 0x21, 0x61, 0x1D, 0x07, 0x82, 0x81, 0x10, 0x07 }, /* 7: Trumpet */
+    { 0x23, 0x21, 0x2D, 0x14, 0xA2, 0x72, 0x00, 0x07 }, /* 8: Organ */
+    { 0x61, 0x61, 0x1B, 0x06, 0x64, 0x65, 0x10, 0x17 }, /* 9: Horn */
+    { 0x41, 0x61, 0x0B, 0x18, 0x85, 0xF0, 0x81, 0x07 }, /* 10: Synthesizer */
+    { 0x13, 0x01, 0x83, 0x11, 0xFA, 0xE4, 0x10, 0x04 }, /* 11: Harpsichord */
+    { 0x17, 0xC1, 0x24, 0x07, 0xF8, 0xF8, 0x22, 0x12 }, /* 12: Vibraphone */
+    { 0x61, 0x50, 0x0C, 0x05, 0xC2, 0xF5, 0x20, 0x42 }, /* 13: Synth Bass */
+    { 0x01, 0x01, 0x55, 0x03, 0xC9, 0x95, 0x03, 0x02 }, /* 14: Acoustic Bass */
+    { 0x61, 0x41, 0x89, 0x03, 0xF1, 0xE4, 0x40, 0x13 }, /* 15: Electric Guitar */
+};
+
+static const float opll_mult[16] = {
+    0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f,
+    8.0f, 9.0f, 10.0f, 10.0f, 12.0f, 12.0f, 15.0f, 15.0f,
+};
+
+typedef struct {
+    float phase_m, phase_c;
+    float env_m, env_c;
+    uint8_t state_m, state_c;           /* 0=off, 1=attack, 2=decay, 3=sustain, 4=release */
+    float fb_prev;
+    bool key_on;
+} opll_ch_t;
+
+static struct {
+    bool active;
+    uint8_t reg[0x40];
+    opll_ch_t ch[9];
+    uint32_t rng;
+    float bd_env, sd_env, hh_env, tom_env, cym_env;
+    float bd_phase, tom_phase;
+} opll = { .rng = 1 };
+
+static void opll_synth_write(uint8_t r, uint8_t v)
+{
+    uint8_t old = opll.reg[r];
+    opll.reg[r] = v;
+    if (r >= 0x10 || r == 0x0E) {
+        opll.active = true;
+    }
+    if (r >= 0x20 && r <= 0x28) {
+        int c = r - 0x20;
+        bool on = (v & 0x10) != 0;
+        if (on && !opll.ch[c].key_on) {
+            opll.ch[c].state_m = 1;
+            opll.ch[c].state_c = 1;
+            opll.ch[c].env_m = 0.0f;
+            opll.ch[c].env_c = 0.0f;
+            opll.ch[c].phase_m = 0.0f;
+            opll.ch[c].phase_c = 0.0f;
+        } else if (!on && opll.ch[c].key_on) {
+            opll.ch[c].state_m = 4;
+            opll.ch[c].state_c = 4;
+        }
+        opll.ch[c].key_on = on;
+    } else if (r == 0x0E && (v & 0x20)) {
+        uint8_t trig = v & ~old;
+        if (trig & 0x10) { opll.bd_env = 1.0f; opll.bd_phase = 0.0f; }
+        if (trig & 0x08) { opll.sd_env = 1.0f; }
+        if (trig & 0x04) { opll.tom_env = 1.0f; opll.tom_phase = 0.0f; }
+        if (trig & 0x02) { opll.cym_env = 1.0f; }
+        if (trig & 0x01) { opll.hh_env = 1.0f; }
+    }
+}
+
+static inline float opll_rate(uint8_t r4, float base)
+{
+    if (r4 == 0) {
+        return 0.0f;
+    }
+    return base * (float)(1u << (r4 > 14 ? 14 : r4)) / 16384.0f;
+}
+
+static void opll_env_step(uint8_t *state, float *env, uint8_t ar, uint8_t dr, uint8_t sl, uint8_t rr, bool perc)
+{
+    float sustain = powf(10.0f, -(float)sl * 3.0f / 20.0f);
+    switch (*state) {
+    case 1: /* attack */
+        if (ar == 15) {
+            *env = 1.0f;
+            *state = 2;
+        } else {
+            *env += opll_rate(ar, 0.08f);
+            if (*env >= 1.0f) {
+                *env = 1.0f;
+                *state = 2;
+            }
+        }
+        break;
+    case 2: /* decay */
+        *env -= opll_rate(dr, 0.012f);
+        if (*env <= sustain) {
+            *env = sustain;
+            *state = perc ? 4 : 3;
+        }
+        break;
+    case 3: /* sustain */
+        break;
+    case 4: /* release */
+        *env -= opll_rate(rr ? rr : 5, 0.015f);
+        if (*env <= 0.0005f) {
+            *env = 0.0f;
+            *state = 0;
+        }
+        break;
+    default:
+        *env = 0.0f;
+        break;
+    }
+}
+
+static int32_t opll_sample(void)
+{
+    if (!opll.active) {
+        return 0;
+    }
+    const float TWO_PI = 6.2831853f;
+    /* OPLL native Fs = 49715.9 Hz, output Fs = 31960 Hz */
+    const float F_SCALE = (49715.9f / (float)MSX_AUDIO_HZ) / 524288.0f;
+    bool rhythm = (opll.reg[0x0E] & 0x20) != 0;
+    int melodic = rhythm ? 6 : 9;
+    float acc = 0.0f;
+
+    for (int c = 0; c < melodic; c++) {
+        opll_ch_t *ch = &opll.ch[c];
+        if (ch->state_c == 0) {
+            continue;
+        }
+        uint8_t inst = opll.reg[0x30 + c] >> 4;
+        uint8_t vol = opll.reg[0x30 + c] & 0x0F;
+        const uint8_t *p = inst == 0 ? &opll.reg[0] : opll_rom_patch[inst - 1];
+
+        uint16_t fnum = (uint16_t)(opll.reg[0x10 + c] | ((opll.reg[0x20 + c] & 1) << 8));
+        uint8_t blk = (opll.reg[0x20 + c] >> 1) & 7;
+        bool sus = (opll.reg[0x20 + c] & 0x20) != 0;
+        float base_step = (float)fnum * (float)(1u << blk) * F_SCALE;
+
+        opll_env_step(&ch->state_m, &ch->env_m, p[4] >> 4, p[4] & 15, p[6] >> 4, p[6] & 15, (p[0] & 0x20) == 0);
+        opll_env_step(&ch->state_c, &ch->env_c, p[5] >> 4, p[5] & 15, p[7] >> 4,
+                      sus ? 5 : (p[7] & 15), (p[1] & 0x20) == 0);
+
+        ch->phase_m += base_step * opll_mult[p[0] & 15];
+        if (ch->phase_m >= 1.0f) ch->phase_m -= (int)ch->phase_m;
+        ch->phase_c += base_step * opll_mult[p[1] & 15];
+        if (ch->phase_c >= 1.0f) ch->phase_c -= (int)ch->phase_c;
+
+        uint8_t fb = p[3] & 7;
+        float fb_mod = fb ? ch->fb_prev * (float)(1u << fb) * 0.06f : 0.0f;
+        float m_sin = sinf(TWO_PI * ch->phase_m + fb_mod);
+        if ((p[3] & 0x08) && m_sin < 0.0f) m_sin = 0.0f; /* half-sine */
+        ch->fb_prev = m_sin;
+
+        uint8_t tl = p[2] & 0x3F;
+        float mod_gain = ch->env_m * powf(10.0f, -(float)tl * 0.75f / 20.0f) * 3.5f;
+        float c_sin = sinf(TWO_PI * ch->phase_c + m_sin * mod_gain);
+        if ((p[3] & 0x10) && c_sin < 0.0f) c_sin = 0.0f;
+
+        float car_gain = ch->env_c * powf(10.0f, -(float)vol * 3.0f / 20.0f);
+        acc += c_sin * car_gain;
+    }
+
+    if (rhythm) {
+        opll.rng = opll.rng * 1664525u + 1013904223u;
+        float noise = ((int32_t)(opll.rng >> 16) - 32768) / 32768.0f;
+        if (opll.bd_env > 0.001f) {
+            opll.bd_phase += (55.0f + 120.0f * opll.bd_env) / (float)MSX_AUDIO_HZ;
+            if (opll.bd_phase >= 1.0f) opll.bd_phase -= 1.0f;
+            acc += sinf(TWO_PI * opll.bd_phase) * opll.bd_env * 1.4f;
+            opll.bd_env *= 0.9992f;
+        }
+        if (opll.sd_env > 0.001f) {
+            acc += noise * opll.sd_env * 0.9f;
+            opll.sd_env *= 0.9985f;
+        }
+        if (opll.hh_env > 0.001f) {
+            acc += noise * opll.hh_env * 0.55f;
+            opll.hh_env *= 0.996f;
+        }
+        if (opll.tom_env > 0.001f) {
+            opll.tom_phase += (140.0f + 80.0f * opll.tom_env) / (float)MSX_AUDIO_HZ;
+            if (opll.tom_phase >= 1.0f) opll.tom_phase -= 1.0f;
+            acc += sinf(TWO_PI * opll.tom_phase) * opll.tom_env;
+            opll.tom_env *= 0.9988f;
+        }
+        if (opll.cym_env > 0.001f) {
+            acc += noise * opll.cym_env * 0.7f;
+            opll.cym_env *= 0.9993f;
+        }
+    }
+    return (int32_t)(acc * 2600.0f);
+}
+
 static void synth_write(uint16_t reg, uint8_t value)
 {
     if (reg < 14) {
@@ -209,6 +435,10 @@ static void synth_write(uint16_t reg, uint8_t value)
     }
     if (reg == EV_CLICK) {
         ren.click = value ? 3000 : 0;
+        return;
+    }
+    if (reg >= EV_OPLL) {
+        opll_synth_write((uint8_t)(reg - EV_OPLL), value);
         return;
     }
     int r = reg - EV_SCC;
@@ -332,6 +562,7 @@ static void MSX_HOT render_span(int16_t *dst, int n)
                 }
             }
         }
+        sum += opll_sample();
         sum += ren.click;
         ren.dc += ((sum << 8) - ren.dc) >> 10;
         int16_t s = clip16(sum - (ren.dc >> 8));
@@ -393,4 +624,6 @@ void audio_init(void)
     memset(&ren, 0, sizeof(ren));
     ren.lfsr = 1;
     ren.pos = now;
+    memset(&opll, 0, sizeof(opll));
+    opll.rng = 1;
 }

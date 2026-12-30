@@ -81,6 +81,9 @@ uint8_t psg_read(void);
 void scc_reset(void);
 uint8_t scc_read(uint16_t addr);    /* $9800-$98FF */
 void scc_write(uint16_t addr, uint8_t v);
+void opll_reset(void);
+void opll_address(uint8_t v);       /* YM2413 (MSX-MUSIC) port $7C */
+void opll_write(uint8_t v, int at); /* YM2413 (MSX-MUSIC) port $7D */
 void click_write(bool level);
 void audio_init(void);
 void audio_frame_end(void);

@@ -235,6 +235,12 @@ static void ppi_c_write(uint8_t v, int at)
 static void io_out(uint16_t port, uint8_t v, int at)
 {
     switch (port & 0xFF) {
+    case 0x7C:
+        opll_address(v);
+        break;
+    case 0x7D:
+        opll_write(v, at);
+        break;
     case 0x98: case 0x99:
         vdp_write(port, v);
         break;
@@ -411,6 +417,7 @@ static void power_on(void)
     vdp_reset();
     psg_reset();
     scc_reset();
+    opll_reset();
     fdc_reset();
     ide_reset();
     cart_reset();
