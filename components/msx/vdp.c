@@ -569,7 +569,7 @@ uint8_t vdp_read(int port)
             vdp.status[0] &= 0x1F;
             break;
         case 1:
-            v = (vdp.status[1] & 0x01) | 0x00;      /* ID 0: V9938 */
+            v = (vdp.status[1] & 0x01) | (msx.cfg.v9958 ? 0x04 : 0x00); /* ID 0: V9938, ID 2: V9958 */
             vdp.status[1] &= ~0x01;
             break;
         case 2:
@@ -832,14 +832,47 @@ static void draw_bitmap(uint16_t *dst, int y, int m)
     case MODE_G6:
         draw_sixteen_colors(dst, phys(((vdp.reg[2] & 0x20) << 11) + y * 256, true), true);
         break;
-    default: {                              /* G7 */
+    default: {                              /* G7 (SCREEN 8, or V9958 SCREEN 10/11/12 YJK/YAE) */
         uint32_t base = phys(((vdp.reg[2] & 0x20) << 11) + y * 256, true);
-        for (int i = 0; i < 128; i++) {
-            uint16_t c = vdp.rgb332[vram_rd(base + i)];
-            dst[0] = dst[1] = c;
-            c = vdp.rgb332[vram_rd(base + i + 0x10000)];
-            dst[2] = dst[3] = c;
-            dst += 4;
+        if (msx.cfg.v9958 && (vdp.reg[25] & 0x08)) {
+            bool yae = (vdp.reg[25] & 0x10) != 0;
+            for (int g = 0; g < 64; g++) {
+                uint8_t px[4] = {
+                    vram_rd(base + g * 2),
+                    vram_rd(base + g * 2 + 0x10000),
+                    vram_rd(base + g * 2 + 1),
+                    vram_rd(base + g * 2 + 1 + 0x10000),
+                };
+                int k = (px[0] & 7) | ((px[1] & 7) << 3);
+                int j = (px[2] & 7) | ((px[3] & 7) << 3);
+                if (k >= 32) k -= 64;
+                if (j >= 32) j -= 64;
+                for (int p = 0; p < 4; p++) {
+                    uint16_t c;
+                    if (yae && (px[p] & 0x08)) {
+                        c = vdp.palette[px[p] >> 4];
+                    } else {
+                        int yy = px[p] >> 3;
+                        int r = yy + j;
+                        int gr = yy + k;
+                        int b = (5 * yy - 2 * j - k) / 4;
+                        if (r < 0) r = 0; else if (r > 31) r = 31;
+                        if (gr < 0) gr = 0; else if (gr > 31) gr = 31;
+                        if (b < 0) b = 0; else if (b > 31) b = 31;
+                        c = (uint16_t)((r << 11) | (gr << 6) | b);
+                    }
+                    dst[0] = dst[1] = c;
+                    dst += 2;
+                }
+            }
+        } else {
+            for (int i = 0; i < 128; i++) {
+                uint16_t c = vdp.rgb332[vram_rd(base + i)];
+                dst[0] = dst[1] = c;
+                c = vdp.rgb332[vram_rd(base + i + 0x10000)];
+                dst[2] = dst[3] = c;
+                dst += 4;
+            }
         }
         break;
     }
@@ -992,7 +1025,21 @@ static void draw_line(int row, int dl)
     case MODE_G4: case MODE_G5: case MODE_G6: case MODE_G7: draw_bitmap(a, y, m); break;
     default: fill(a, ACTIVE_W, bd); break;
     }
+    if (msx.cfg.v9958) {
+        int hox = ((vdp.reg[26] & 0x3F) * 8 - (vdp.reg[27] & 7)) * 2;
+        if (hox != 0) {
+            uint16_t tmp[ACTIVE_W];
+            int shift = ((hox % ACTIVE_W) + ACTIVE_W) % ACTIVE_W;
+            for (int x = 0; x < ACTIVE_W; x++) {
+                tmp[x] = a[(x + shift) % ACTIVE_W];
+            }
+            memcpy(a, tmp, sizeof(tmp));
+        }
+    }
     draw_sprites(a, y, m);
+    if (msx.cfg.v9958 && (vdp.reg[25] & 0x02)) {
+        fill(a, 16, bd);                    /* V9958 R#25 MSK: mask leftmost 8 pixels */
+    }
 }
 
 void vdp_line(int line)

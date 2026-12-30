@@ -40,6 +40,7 @@ typedef struct {
     msx_model_t model;
     uint32_t ram_kb;            /* MSX2: the mapper's size (128 ... 4096); MSX1: 64 */
     bool hz50;                  /* 50 Hz video (TMS9929A; the V9938's NT bit held set), else 60 Hz */
+    bool v9958;                 /* MSX2+ V9958 VDP (ID 2, YJK/YAE, R#25-R#27 hscroll) */
     const uint8_t *bios;        /* 32 KB */
     const uint8_t *sub_rom;     /* MSX2: 16 KB */
     const uint8_t *disk_rom;    /* 16 KB, or NULL: no floppy drives */
