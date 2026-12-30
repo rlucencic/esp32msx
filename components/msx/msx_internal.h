@@ -77,7 +77,8 @@ void msx_host_hook(void);           /* before every instruction (host build trac
 void psg_reset(void);
 void psg_address(uint8_t v);
 void psg_write(uint8_t v, int at);
-uint8_t psg_read(void);
+uint8_t psg_read(int at);
+void cas_motor(bool on, int at);
 void scc_reset(void);
 uint8_t scc_read(uint16_t addr);    /* $9800-$98FF */
 void scc_write(uint16_t addr, uint8_t v);

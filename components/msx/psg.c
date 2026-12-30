@@ -11,6 +11,7 @@
  * frequency + 1 clocks; channel 5 plays channel 4's waveform.
  */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "msx_internal.h"
@@ -81,14 +82,148 @@ void psg_write(uint8_t v, int at)
     }
 }
 
-uint8_t psg_read(void)
+/* ---- Cassette (.CAS) 1200-baud FSK playback on PSG R14 bit 7 ---- */
+
+static const uint8_t cas_magic[8] = { 0x1F, 0xA6, 0xDE, 0xBA, 0xCC, 0x13, 0x7D, 0x74 };
+
+static struct {
+    uint8_t *data;
+    uint32_t size, pos;
+    bool motor;
+    uint64_t next_t;
+    uint32_t half_t;                    /* half-period of current pulse in T-states */
+    uint32_t pulses_left;               /* remaining half-cycles of current symbol */
+    uint16_t shift;                     /* 11-bit frame: start(0), 8 data LSB-first, 2 stop(1) */
+    uint8_t bits_left;
+    bool level;
+    char path[256];
+} cas;
+
+static void cas_next_symbol(void)
+{
+    if (cas.bits_left > 0) {
+        bool bit = (cas.shift & 1) != 0;
+        cas.shift >>= 1;
+        cas.bits_left--;
+        /* 1200 baud @ 3.579545 MHz: bit 0 = 1 cycle of 1200 Hz (2 half-cycles of 1491 T),
+         * bit 1 = 2 cycles of 2400 Hz (4 half-cycles of 745 T).
+         */
+        cas.half_t = bit ? 745u : 1491u;
+        cas.pulses_left = bit ? 4u : 2u;
+        return;
+    }
+    if (!cas.data || cas.pos >= cas.size) {
+        cas.pulses_left = 0;
+        return;
+    }
+    if ((cas.pos & 7u) == 0 && cas.pos + 8 <= cas.size && memcmp(cas.data + cas.pos, cas_magic, 8) == 0) {
+        bool first = (cas.pos == 0);
+        cas.pos += 8;
+        /* Leader tone: 2400 Hz square wave (~1.5 s first header, ~0.4 s subsequent) */
+        cas.half_t = 745u;
+        cas.pulses_left = first ? 7200u : 1920u;
+        return;
+    }
+    uint8_t b = cas.data[cas.pos++];
+    cas.shift = (uint16_t)((b << 1) | 0x600u); /* start=0, 8 data bits, 2 stop=1 */
+    cas.bits_left = 11;
+    cas_next_symbol();
+}
+
+void cas_motor(bool on, int at)
+{
+    cas.motor = on;
+    if (on && cas.data) {
+        cas.next_t = msx_now(at);
+    }
+}
+
+static bool cas_sample_bit(int at)
+{
+    if (!cas.motor || !cas.data) {
+        return false;
+    }
+    uint64_t now = msx_now(at);
+    while (now >= cas.next_t) {
+        if (cas.pulses_left == 0) {
+            cas_next_symbol();
+            if (cas.pulses_left == 0) {
+                return false;
+            }
+        }
+        cas.level = !cas.level;
+        cas.pulses_left--;
+        cas.next_t += cas.half_t;
+    }
+    return cas.level;
+}
+
+bool msx_cas_insert(const char *path)
+{
+    msx_cas_eject();
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 8 || sz > 4 * 1024 * 1024) {
+        fclose(f);
+        return false;
+    }
+    uint8_t *buf = malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return false;
+    }
+    bool ok = fread(buf, 1, (size_t)sz, f) == (size_t)sz && memcmp(buf, cas_magic, 8) == 0;
+    fclose(f);
+    if (!ok) {
+        free(buf);
+        return false;
+    }
+    cas.data = buf;
+    cas.size = (uint32_t)sz;
+    cas.pos = 0;
+    cas.pulses_left = 0;
+    cas.bits_left = 0;
+    cas.level = false;
+    snprintf(cas.path, sizeof(cas.path), "%s", path);
+    return true;
+}
+
+void msx_cas_eject(void)
+{
+    free(cas.data);
+    cas.data = NULL;
+    cas.size = cas.pos = 0;
+    cas.pulses_left = 0;
+    cas.bits_left = 0;
+    cas.path[0] = 0;
+}
+
+const char *msx_cas_path(void)
+{
+    return cas.data ? cas.path : NULL;
+}
+
+void msx_cas_rewind(void)
+{
+    cas.pos = 0;
+    cas.pulses_left = 0;
+    cas.bits_left = 0;
+    cas.level = false;
+}
+
+uint8_t psg_read(int at)
 {
     if (ay.sel == 14) {
         /* The joystick port register 15 selects; bit 6 the keyboard
          * layout (1: JIS), bit 7 the cassette input
          */
         int port = (ay.reg[15] >> 6) & 1;
-        return 0x40 | msx.joy[port];
+        return (uint8_t)(0x40 | (cas_sample_bit(at) ? 0x80 : 0x00) | msx.joy[port]);
     }
     return ay.reg[ay.sel];
 }

@@ -169,3 +169,9 @@ typedef struct {
     bool click;                 /* the key click's level */
 } msx_sound_t;
 void msx_get_sound(msx_sound_t *s);
+
+/* Cassette (.CAS) 1200-baud FSK playback on PSG R14 bit 7, controlled by PPI C4 motor */
+bool msx_cas_insert(const char *path);
+void msx_cas_eject(void);
+const char *msx_cas_path(void);
+void msx_cas_rewind(void);

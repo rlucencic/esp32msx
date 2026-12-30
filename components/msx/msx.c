@@ -204,7 +204,7 @@ static uint8_t io_in(uint16_t port, int at)
     case 0x9A: case 0x9B:
         return msx.cfg.model == MSX_MODEL_MSX2 ? vdp_read(port) : 0xFF;
     case 0xA2:
-        return psg_read();
+        return psg_read(at);
     case 0xA8:
         return msx.ppi_a;
     case 0xA9:
@@ -227,6 +227,9 @@ static void ppi_c_write(uint8_t v, int at)
 {
     uint8_t old = msx.ppi_c;
     msx.ppi_c = v;
+    if ((old ^ v) & 0x10) {
+        cas_motor((v & 0x10) == 0, at);     /* PPI C4 low = cassette motor ON */
+    }
     if ((old ^ v) & 0x80) {
         click_write(v & 0x80);
     }
